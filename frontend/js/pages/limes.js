@@ -4,9 +4,10 @@
   const title = "浸灰脱毛";
   async function refresh() {
     const rows = await LT.get(api);
-    LT.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "status", "note"]);
+    LT.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "hide_lot", "status", "gap_warning", "note"]);
     const sum = await LT.get(api + "/summary");
     document.getElementById("summary-box").textContent = JSON.stringify(sum, null, 2);
+    LT.guardSummary(sum);
   }
   function bind() {
     LT.wireChrome();

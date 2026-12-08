@@ -6,6 +6,8 @@ from db import connect
 
 
 def snapshot(ref: str = "") -> dict[str, Any]:
+    from services import skipgate
+
     with connect() as conn:
         packs = {
         "hides": conn.execute("SELECT * FROM raw_hide ORDER BY id DESC LIMIT 8").fetchall(),
@@ -27,12 +29,42 @@ def snapshot(ref: str = "") -> dict[str, Any]:
             "detail": ("已有记录" if ok else "尚无记录") + (f" · 引用={ref}" if ref else ""),
         })
     from services.rules import rules_bundle
+
+    # 引用血缘：影子/缺段一律禁读轨，不因“有记录”假绿
+    lineno: dict[str, Any] = {"readable": True, "notice": "", "gap_warning": ""}
+    ok_all = all(c["ok"] for c in checks)
+    key = (ref or "").strip()
+    if key:
+        lin = skipgate.lineage(key)
+        shadow = skipgate.shadow_drum_of(key)
+        has_drum = any(str(d.get("drum_no")) == key for d in out["drums"]) or bool(
+            skipgate.hide_of_drum(key)
+        )
+        if shadow or not lin["ok"]:
+            lineno = {
+                "readable": False,
+                "notice": "禁止无灰无酸血缘读轨",
+                "gap_warning": "缺段警告：影子跨段条，灰度酸度未收口，禁跨段开鼓" if shadow else lin["gap_warning"],
+                "shadow": shadow,
+            }
+            ok_all = False
+        else:
+            lineno = {
+                "readable": True,
+                "notice": "" if lin["ok"] else "禁止无灰无酸血缘读轨",
+                "gap_warning": lin["gap_warning"],
+                "shadow": False,
+            }
+            if has_drum and not lin["ok"]:
+                ok_all = False
     return {
         "ref": ref,
         "pages": out,
         "rules": rules_bundle(),
+        "lineage": lineno,
         "readiness": {
-            "summary_zh": "联读齐套概览（基线占位，功能题再钉门闩）",
+            "summary_zh": "联读齐套概览（含灰酸血缘门闩）",
+            "ok": ok_all,
             "checks": checks,
         },
     }

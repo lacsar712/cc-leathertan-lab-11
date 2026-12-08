@@ -10,7 +10,33 @@ from db import audit, connect, now_iso
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM raw_hide ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        _annotate_chain(d)
+        out.append(d)
+    return out
+
+
+def _annotate_chain(d: dict[str, Any]) -> None:
+    """生皮点收列表：缺段警告、转鼓徽、开鼓许可同示。"""
+    from services import skipgate
+
+    hide_lot = str(d.get("hide_lot") or "")
+    lin = skipgate.lineage(hide_lot)
+    with connect() as conn:
+        drum = conn.execute(
+            "SELECT id FROM tan_drum WHERE hide_lot=? ORDER BY id DESC LIMIT 1", (hide_lot,)
+        ).fetchone()
+        shadow = conn.execute(
+            "SELECT id FROM escalation_ledger WHERE hide_lot=? AND state IN ('shadow','rejected')", (hide_lot,)
+        ).fetchone()
+    broken = not lin["ok"]
+    d["lineage_ok"] = lin["ok"]
+    d["gap_warning"] = lin["gap_warning"]
+    d["neut_ref"] = "" if broken else str(d.get("id") or "")
+    d["drum_badge"] = "灭" if (broken or shadow) else "亮"
+    d["drum_open_allowed"] = bool(lin["ok"] and not shadow and not drum)
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
@@ -57,10 +83,17 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     if not status:
         raise ValueError("状态不能为空")
     from services.policy import transition_note, validate_status
+    from services import skipgate
+
     validate_status("raw_hide", status)
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    hide_lot = str(old.get("hide_lot") or "")
+    if status in skipgate.APPROVED_HIDE:
+        sl = skipgate.slurry_closed(hide_lot)
+        if not sl["ok"]:
+            raise ValueError(f"皮核准前须灰酸收口：{sl['gap_warning']}")
     with connect() as conn:
         conn.execute(
             "UPDATE raw_hide SET status=?, updated_at=? WHERE id=?",
@@ -85,10 +118,13 @@ def search_keyword(kw: str) -> list[dict[str, Any]]:
 def summarize() -> dict[str, Any]:
     rows = list_items(500)
     by: dict[str, int] = {}
+    false_green: list[dict[str, Any]] = []
     for r in rows:
         st = str(r.get("status") or "未知")
         by[st] = by.get(st, 0) + 1
-    return {"title": "生皮点收", "total": len(rows), "by_status": by}
+        if r.get("lineage_ok") and (r.get("gap_warning") or ""):
+            false_green.append({"id": r.get("id"), "hide_lot": r.get("hide_lot")})
+    return {"title": "生皮点收", "total": len(rows), "by_status": by, "false_green": false_green}
 
 
 def page_bundle() -> dict[str, Any]:

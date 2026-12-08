@@ -84,7 +84,21 @@ window.LT = {
     if (!rows || !rows.length) { el.innerHTML = "<p class=\"muted\">暂无数据</p>"; return; }
     const keys = prefer && prefer.length ? [...new Set([...prefer, ...Object.keys(rows[0])])] : Object.keys(rows[0]);
     el.innerHTML = "<table><thead><tr>" + keys.map(k => `<th>${k}</th>`).join("") + "</tr></thead><tbody>" +
-      rows.map(r => "<tr>" + keys.map(k => `<td>${r[k] ?? ""}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
+      rows.map(r => "<tr>" + keys.map(k => {
+        if (k === "gap_warning") {
+          const g = r[k] || "";
+          return `<td>${g ? `<span class="chip warn">${g}</span>` : `<span class="chip ok">血缘齐</span>`}</td>`;
+        }
+        if (k === "drum_badge") {
+          return `<td><span class="chip ${r[k] === "亮" ? "ok" : "warn"}">砖${r[k] || "?"}</span></td>`;
+        }
+        return `<td>${r[k] ?? ""}</td>`;
+      }).join("") + "</tr>").join("") + "</tbody></table>";
+  },
+  guardSummary(sum) {
+    if (!sum) return;
+    const gaps = (sum.false_green || []);
+    if (gaps.length) this.flash("假绿告警：" + gaps.length + " 条记录缺段未清", true);
   },
   flash(msg, err) {
     const bar = document.getElementById("flash-bar");

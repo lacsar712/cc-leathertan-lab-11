@@ -10,7 +10,15 @@ from db import audit, connect, now_iso
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM lime_unhair ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        from services import skipgate
+
+        d["gap_warning"] = skipgate.lime_gap(str(d.get("hide_lot") or ""))
+        d["lineage_ok"] = not d["gap_warning"]
+        out.append(d)
+    return out
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:

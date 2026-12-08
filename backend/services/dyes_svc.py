@@ -32,6 +32,16 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         raise ValueError("fat_pct不能为空")
     if data.get("status") in (None, ""):
         raise ValueError("status不能为空")
+
+    from services import skipgate
+
+    drum_no = str(data["drum_no"])
+    if skipgate.shadow_drum_of(drum_no):
+        raise ValueError(f"禁影子绑号：{drum_no} 仅影子跨段条，不得绑色")
+    ok, gap = skipgate.drum_gap(drum_no, str(skipgate.hide_of_drum(drum_no) or ""))
+    if not ok:
+        raise ValueError(f"缺段警告：{gap}")
+
     data["fat_pct"] = float(data["fat_pct"])
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
@@ -85,10 +95,15 @@ def search_keyword(kw: str) -> list[dict[str, Any]]:
 def summarize() -> dict[str, Any]:
     rows = list_items(500)
     by: dict[str, int] = {}
+    false_green: list[dict[str, Any]] = []
     for r in rows:
         st = str(r.get("status") or "未知")
         by[st] = by.get(st, 0) + 1
-    return {"title": "染色加脂", "total": len(rows), "by_status": by}
+        from services import skipgate
+
+        if not skipgate.drum_gap(str(r.get("drum_no") or ""), str(skipgate.hide_of_drum(str(r.get("drum_no") or "")) or ""))[0]:
+            false_green.append({"id": r.get("id"), "dye_no": r.get("dye_no")})
+    return {"title": "染色加脂", "total": len(rows), "by_status": by, "false_green": false_green}
 
 
 def page_bundle() -> dict[str, Any]:

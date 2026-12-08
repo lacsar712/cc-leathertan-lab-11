@@ -10,7 +10,16 @@ from db import audit, connect, now_iso
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM pickle_bath ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        from services import skipgate
+
+        ok, gap = skipgate.pickle_gap(str(d.get("hide_lot") or ""))
+        d["gap_warning"] = gap
+        d["lineage_ok"] = ok
+        out.append(d)
+    return out
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
@@ -32,6 +41,13 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         raise ValueError("ph不能为空")
     if data.get("status") in (None, ""):
         raise ValueError("status不能为空")
+
+    from services import skipgate
+
+    ok, gap = skipgate.pickle_gap(str(data["hide_lot"]))
+    if not ok:
+        raise ValueError(f"浸酸编排拒收：{gap}")
+
     data["ph"] = float(data["ph"])
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()

@@ -8,6 +8,15 @@ from pathlib import Path
 DATA = Path(os.environ.get("LEATHERTAN_DATA") or "/data")
 DB_PATH = DATA / "leathertan.sqlite3"
 
+
+def _data_dir() -> Path:
+    # 运行时解析，保证测试/多环境切换时库路径随环境生效
+    return Path(os.environ.get("LEATHERTAN_DATA") or "/data")
+
+
+def _db_path() -> Path:
+    return _data_dir() / "leathertan.sqlite3"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS raw_hide(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -107,6 +116,30 @@ CREATE TABLE IF NOT EXISTS audit_log(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   table_name TEXT, row_id INTEGER, action TEXT, detail TEXT, actor TEXT, created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS escalation_ledger(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  hide_lot TEXT NOT NULL UNIQUE,
+  drum_no TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  state TEXT NOT NULL,
+  reason TEXT,
+  actor TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS shadow_entry(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  hide_lot TEXT NOT NULL,
+  drum_no TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  ref_no TEXT,
+  state TEXT NOT NULL,
+  read_only INTEGER NOT NULL DEFAULT 1,
+  note TEXT,
+  created_at TEXT,
+  updated_at TEXT,
+  UNIQUE(hide_lot, stage)
+);
 """
 
 
@@ -114,9 +147,20 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+class _ManagedConnection(sqlite3.Connection):
+    """上下文退出时提交并关闭，避免测试/并发下残留连接持锁。"""
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
+
+
 def connect() -> sqlite3.Connection:
-    DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    data = _data_dir()
+    data.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(_db_path(), timeout=15, factory=_ManagedConnection)
     conn.row_factory = sqlite3.Row
     return conn
 

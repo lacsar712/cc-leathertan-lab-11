@@ -10,7 +10,37 @@ from db import audit, connect, now_iso
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM tan_drum ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+        shadows = conn.execute(
+            "SELECT * FROM shadow_entry WHERE state='shadow' ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        _annotate_drum(d)
+        out.append(d)
+    # 影子草稿跨段条：主转鼓不动，但池内同示缺段警告
+    for r in shadows:
+        d = dict(r)
+        d.update({
+            "drum_no": r["drum_no"],
+            "hide_lot": r["hide_lot"],
+            "chrome_pct": None,
+            "status": "影子草稿",
+            "shadow_stage": r["stage"],
+            "shadow_entry": True,
+            "lineage_ok": False,
+            "gap_warning": "缺段警告：影子跨段条，禁跨段开鼓",
+        })
+        out.append(d)
+    return out
+
+
+def _annotate_drum(d: dict[str, Any]) -> None:
+    from services import skipgate
+
+    ok, gap = skipgate.drum_gap(str(d.get("drum_no") or ""), str(d.get("hide_lot") or ""))
+    d["lineage_ok"] = ok
+    d["gap_warning"] = gap
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
@@ -32,6 +62,18 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         raise ValueError("chrome_pct不能为空")
     if data.get("status") in (None, ""):
         raise ValueError("status不能为空")
+
+    from services import skipgate
+
+    has_esc = "escalation_mode" in data or "escalate_reason" in data
+    if has_esc:
+        # 越级开鼓：甲同事务拒鼓 / 乙影子旁路账册，主转鼓不动
+        return skipgate.claim_escalation(data, actor)
+
+    ok, gap = skipgate.drum_gap(str(data["drum_no"]), str(data["hide_lot"]))
+    if not ok:
+        raise ValueError(f"禁跨段开鼓：{gap}")
+
     data["chrome_pct"] = float(data["chrome_pct"])
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
@@ -40,11 +82,15 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     values = [data.get(c) for c in cols]
     ph = ", ".join("?" for _ in cols)
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # 双写联查：主转鼓落库前复核血缘，禁半绿
+        ok, gap = skipgate.drum_gap(str(data["drum_no"]), str(data["hide_lot"]))
+        if not ok:
+            raise ValueError(f"禁跨段开鼓：{gap}")
         cur = conn.execute(
             "INSERT INTO tan_drum (" + ", ".join(cols) + ") VALUES (" + ph + ")",
             values,
         )
-        conn.commit()
         item_id = int(cur.lastrowid)
     audit("tan_drum", item_id, "create", "鞣制转鼓写入", actor)
     item = get_item(item_id)
@@ -85,10 +131,14 @@ def search_keyword(kw: str) -> list[dict[str, Any]]:
 def summarize() -> dict[str, Any]:
     rows = list_items(500)
     by: dict[str, int] = {}
+    false_green: list[dict[str, Any]] = []
     for r in rows:
         st = str(r.get("status") or "未知")
         by[st] = by.get(st, 0) + 1
-    return {"title": "鞣制转鼓", "total": len(rows), "by_status": by}
+        # 假绿：自称血缘绿但缺段警告仍在
+        if r.get("lineage_ok") and (r.get("gap_warning") or ""):
+            false_green.append({"id": r.get("id"), "drum_no": r.get("drum_no")})
+    return {"title": "鞣制转鼓", "total": len(rows), "by_status": by, "false_green": false_green}
 
 
 def page_bundle() -> dict[str, Any]:
